@@ -16,15 +16,15 @@
       background: white;
       border-radius: 14px;
       padding: 20px;
-      max-width: 850px;
+      max-width: 920px;
       margin: 12px auto;
       box-shadow: 0 2px 8px rgba(0,0,0,0.08);
     }
-    .btn-connect { 
-      background: #28a745; 
-      color: white; 
-      width: 100%; 
-      max-width: 300px; 
+    .btn-connect {
+      background: #28a745;
+      color: white;
+      width: 100%;
+      max-width: 300px;
       padding: 12px 20px;
       font-size: 18px;
       font-weight: 600;
@@ -32,7 +32,7 @@
       border-radius: 10px;
       cursor: pointer;
     }
-    
+
     /* Dashboard Layout */
     .dashboard {
       display: flex;
@@ -72,8 +72,8 @@
       text-align: center;
     }
     input[disabled] { background: #e9ecef; color: #6c757d; }
-    
-    /* Custom Arrow Buttons matching the reference */
+
+    /* Custom Arrow Buttons */
     .btn-arrow {
       background: #33ccff;
       color: white;
@@ -84,7 +84,7 @@
       cursor: pointer;
     }
     .btn-arrow:active { background: #009acd; }
-    
+
     .btn-dice {
       font-size: 32px;
       background: transparent;
@@ -109,14 +109,16 @@
 
   <div class="panel">
     <div class="dashboard">
-      
-      <!-- Frequency Column (Updated Layout) -->
+
+      <!-- Frequency Column -->
       <fieldset style="display: flex; align-items: center; gap: 15px;">
         <legend>Frequency Settings</legend>
         <div>
-          <div class="row"><label>Right Ant. (Hz):</label><input id="freq-right" type="number" value="70"></div>
-          <div class="row"><label>Left Ant. (Hz):</label><input id="freq-left" type="number" value="60"></div>
-          <div class="row"><label>Cerci (Hz):</label><input id="freq-cerci" type="number" value="70"></div>
+          <div class="row"><label>Right Ant. (Hz):</label><input id="freq-right" type="number" value="10"></div>
+          <div class="row"><label>Left Ant. (Hz):</label><input id="freq-left" type="number" value="10"></div>
+          <div class="row"><label>Cerci Left (Hz):</label><input id="freq-cerci-left" type="number" value="10"></div>
+          <div class="row"><label>Cerci Right (Hz):</label><input id="freq-cerci-right" type="number" value="10"></div>
+          <div class="row"><label>Cerci Both (Hz):</label><input id="freq-cerci-both" type="number" value="10"></div>
         </div>
         <div style="display: flex; gap: 8px; align-items: center;">
           <button class="btn-arrow" onclick="changeAllFreq(10)">⬆️</button>
@@ -130,27 +132,31 @@
         <legend>Duration Settings</legend>
         <div class="row"><label>Right Ant. (ms):</label><input id="dur-right" type="number" value="500" disabled></div>
         <div class="row"><label>Left Ant. (ms):</label><input id="dur-left" type="number" value="500" disabled></div>
-        <div class="row"><label>Cerci (ms):</label><input id="dur-cerci" type="number" value="500" disabled></div>
+        <div class="row"><label>Cerci Left (ms):</label><input id="dur-cerci-left" type="number" value="500" disabled></div>
+        <div class="row"><label>Cerci Right (ms):</label><input id="dur-cerci-right" type="number" value="500" disabled></div>
+        <div class="row"><label>Cerci Both (ms):</label><input id="dur-cerci-both" type="number" value="500" disabled></div>
       </fieldset>
 
       <!-- Pulse Width Column -->
       <fieldset>
         <legend>Pulse Width Settings</legend>
-        <div class="row"><label>Right Ant. (ms):</label><input id="pw-right" type="number" value="30"></div>
-        <div class="row"><label>Left Ant. (ms):</label><input id="pw-left" type="number" value="5"></div>
-        <div class="row"><label>Cerci (ms):</label><input id="pw-cerci" type="number" value="3"></div>
+        <div class="row"><label>Right Ant. (ms):</label><input id="pw-right" type="number" value="2"></div>
+        <div class="row"><label>Left Ant. (ms):</label><input id="pw-left" type="number" value="2"></div>
+        <div class="row"><label>Cerci Left (ms):</label><input id="pw-cerci-left" type="number" value="2"></div>
+        <div class="row"><label>Cerci Right (ms):</label><input id="pw-cerci-right" type="number" value="2"></div>
+        <div class="row"><label>Cerci Both (ms):</label><input id="pw-cerci-both" type="number" value="2"></div>
       </fieldset>
-      
+
     </div>
   </div>
 
   <script>
     let rxCharacteristic = null;
     let stimTimeout = null;
-    
+
     // --- UI LOGIC ---
     function changeAllFreq(delta) {
-      ['freq-right', 'freq-left', 'freq-cerci'].forEach(id => {
+      ['freq-right', 'freq-left', 'freq-cerci-left', 'freq-cerci-right', 'freq-cerci-both'].forEach(id => {
         let el = document.getElementById(id);
         let val = parseInt(el.value) + delta;
         el.value = Math.max(1, Math.min(255, val)); // Clamp 1-255 Hz
@@ -192,9 +198,11 @@
       }
 
       let pinNum = 0;
-      if (target === "right") pinNum = 0; // P04
-      if (target === "left") pinNum = 1;  // P05
-      if (target === "cerci") pinNum = 4; // Dual Fire (P04 & P06)
+      if (target === "right")       pinNum = 1; // P05
+      if (target === "left")        pinNum = 3; // P13
+      if (target === "cerci-left")  pinNum = 0; // P04
+      if (target === "cerci-right") pinNum = 2; // P06
+      if (target === "cerci-both")  pinNum = 4; // Dual Fire (P04 & P06)
 
       const freq = parseInt(document.getElementById(`freq-${target}`).value) || 1;
       const pw = parseInt(document.getElementById(`pw-${target}`).value) || 1;
@@ -220,7 +228,13 @@
 
     // --- GAMEPAD (CONTROLLER) & KEYBOARD LOGIC ---
     let controllerIndex = null;
-    let buttonStates = { right: false, left: false, cerci: false };
+    let buttonStates = {
+      right: false,
+      left: false,
+      'cerci-left': false,
+      'cerci-right': false,
+      'cerci-both': false
+    };
 
     window.addEventListener("gamepadconnected", (e) => {
       controllerIndex = e.gamepad.index;
@@ -243,9 +257,11 @@
       if (controllerIndex !== null) {
         const gp = navigator.getGamepads()[controllerIndex];
         if (gp) {
-          checkButton(gp.buttons[1], 'right'); // B or Circle
-          checkButton(gp.buttons[2], 'left');  // X or Square
-          checkButton(gp.buttons[3], 'cerci'); // Y or Triangle
+          checkButton(gp.buttons[1], 'left');        // B or Circle
+          checkButton(gp.buttons[2], 'right');       // X or Square
+          checkButton(gp.buttons[5], 'cerci-left');  // Y or Triangle
+          checkButton(gp.buttons[4], 'cerci-right'); // A or Cross
+          checkButton(gp.buttons[3], 'cerci-both');  // Start or Options
         }
         requestAnimationFrame(pollGamepad);
       }
@@ -261,18 +277,23 @@
         buttonStates[target] = false;
       }
     }
-    
-    // Test mapping for keyboard 
+
+    // Test mapping for keyboard (ignored while typing in an input box)
     window.addEventListener("keydown", (e) => {
-      if (e.code === "ArrowRight" && !buttonStates.right) { buttonStates.right = true; sendStimulation("right"); }
-      if (e.code === "ArrowLeft" && !buttonStates.left) { buttonStates.left = true; sendStimulation("left"); }
-      if (e.code === "ArrowUp" && !buttonStates.cerci) { buttonStates.cerci = true; sendStimulation("cerci"); }
+      if (document.activeElement.tagName === "INPUT") return;
+      if (e.code === "ArrowRight" && !buttonStates.right)          { buttonStates.right = true;          sendStimulation("right"); }
+      if (e.code === "ArrowLeft"  && !buttonStates.left)           { buttonStates.left = true;           sendStimulation("left"); }
+      if (e.code === "ArrowUp"    && !buttonStates['cerci-left'])  { buttonStates['cerci-left'] = true;  sendStimulation("cerci-left"); }
+      if (e.code === "ArrowDown"  && !buttonStates['cerci-right']) { buttonStates['cerci-right'] = true; sendStimulation("cerci-right"); }
+      if (e.code === "Enter"      && !buttonStates['cerci-both'])  { buttonStates['cerci-both'] = true;  sendStimulation("cerci-both"); }
     });
-    
+
     window.addEventListener("keyup", (e) => {
       if (e.code === "ArrowRight") buttonStates.right = false;
-      if (e.code === "ArrowLeft") buttonStates.left = false;
-      if (e.code === "ArrowUp") buttonStates.cerci = false;
+      if (e.code === "ArrowLeft")  buttonStates.left = false;
+      if (e.code === "ArrowUp")    buttonStates['cerci-left'] = false;
+      if (e.code === "ArrowDown")  buttonStates['cerci-right'] = false;
+      if (e.code === "Enter")      buttonStates['cerci-both'] = false;
     });
   </script>
 </body>
