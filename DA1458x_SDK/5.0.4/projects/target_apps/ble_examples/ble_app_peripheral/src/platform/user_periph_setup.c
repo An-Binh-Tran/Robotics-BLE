@@ -18,12 +18,12 @@
 #include "pwm.h"
 #include "app_easy_timer.h"          //Required for Software PWM (< 31 Hz)
 
-// Global variables for Software PWM State Machine
-timer_hnd sw_pwm_timer_id = EASY_TIMER_INVALID_TIMER;
-uint8_t   sw_pwm_pin = 0;
-uint16_t  sw_pwm_high_ticks = 0;
-uint16_t  sw_pwm_low_ticks = 0;
-bool      sw_pwm_is_high = false;
+// Global variables for 1 ms Hardware-Interrupt PWM (< 31 Hz)
+volatile uint8_t  sw_pwm_pin      = 0;
+volatile uint16_t sw_pwm_high_ms  = 0;
+volatile uint16_t sw_pwm_low_ms   = 0;
+volatile uint16_t sw_pwm_tick_cnt = 0;
+volatile bool     sw_pwm_is_high  = false;
 
 // Define 4 physically exposed pins on the HJ-580XP module
 #define PORT_A GPIO_PORT_0
@@ -98,11 +98,16 @@ void periph_init(void)
 // ===============================================================================
 // 3. STIMULATION CONTROL FUNCTIONS
 // ===============================================================================
-// SOFTWARE TIMER CALLBACK LOOP (For Frequencies < 31 Hz)
+// 1 ms HARDWARE TIMER0 ISR CALLBACK (For Frequencies < 31 Hz)
 void software_pwm_cb(void) {
+    if (sw_pwm_tick_cnt > 1) {
+        sw_pwm_tick_cnt--;
+        return;
+    }
+
     if (sw_pwm_is_high) {
-        // Pin is currently HIGH, pull it LOW
-        switch(sw_pwm_pin) {
+        // Pull active pin LOW
+        switch (sw_pwm_pin) {
             case 0: GPIO_SetInactive(PORT_A, PIN_A); break;
             case 1: GPIO_SetInactive(PORT_B, PIN_B); break;
             case 2: GPIO_SetInactive(PORT_C, PIN_C); break;
@@ -112,12 +117,11 @@ void software_pwm_cb(void) {
                 GPIO_SetInactive(PORT_A, PIN_A);
                 break;
         }
-        sw_pwm_is_high = false;
-        // Schedule the LOW period (1 tick = 10ms)
-        sw_pwm_timer_id = app_easy_timer(sw_pwm_low_ticks, software_pwm_cb);
+        sw_pwm_is_high  = false;
+        sw_pwm_tick_cnt = sw_pwm_low_ms;
     } else {
-        // Pin is currently LOW, push it HIGH
-        switch(sw_pwm_pin) {
+        // Push active pin HIGH
+        switch (sw_pwm_pin) {
             case 0: GPIO_SetActive(PORT_A, PIN_A); break;
             case 1: GPIO_SetActive(PORT_B, PIN_B); break;
             case 2: GPIO_SetActive(PORT_C, PIN_C); break;
@@ -127,121 +131,118 @@ void software_pwm_cb(void) {
                 GPIO_SetActive(PORT_A, PIN_A);
                 break;
         }
-        sw_pwm_is_high = true;
-        // Schedule the HIGH period (1 tick = 10ms)
-        sw_pwm_timer_id = app_easy_timer(sw_pwm_high_ticks, software_pwm_cb);
+        sw_pwm_is_high  = true;
+        sw_pwm_tick_cnt = sw_pwm_high_ms;
     }
 }
 
 void pwm_output_OFF();
 
-// TURN ON FUNCTION (Hybrid Hardware / Software)
+// TURN ON FUNCTION (1 ms Timer0 ISR < 31 Hz | Direct Hardware PWM >= 31 Hz)
 void pwm_output_ON(uint8_t pin_no, uint16_t freq, uint8_t duty) {
-		
-		// 1. Intercept the OFF command
-    if (duty == 0) {
+    // 1. Intercept OFF or invalid zero-frequency command
+    if (duty == 0 || freq == 0) {
         pwm_output_OFF();
         return;
     }
-		
-    // 1. Clean up any currently running timers
-    if (sw_pwm_timer_id != EASY_TIMER_INVALID_TIMER) {
-        app_easy_timer_cancel(sw_pwm_timer_id);
-        sw_pwm_timer_id = EASY_TIMER_INVALID_TIMER;
-    }
+		if (duty > 100) duty = 100;
+
+    // 2. Cleanly stop any active Timer0 PWM or ISR
+    timer0_disable_irq();
     timer0_stop();
     SetBits16(CLK_PER_REG, TMR_ENABLE, 0);
 
-    // 2. Set ALL target pins to standard GPIO Output (strictly LOW)
-    // This prevents the previous hardware PWM pin from bleeding into the new one
+    // 3. Reset ALL target pins to standard GPIO Output LOW (prevents pin bleeding)
     GPIO_ConfigurePin(PORT_A, PIN_A, OUTPUT, PID_GPIO, false);
     GPIO_ConfigurePin(PORT_B, PIN_B, OUTPUT, PID_GPIO, false);
     GPIO_ConfigurePin(PORT_C, PIN_C, OUTPUT, PID_GPIO, false);
     GPIO_ConfigurePin(PORT_D, PIN_D, OUTPUT, PID_GPIO, false);
 
-    // 3. Traffic Cop: Route to Software PWM or Hardware PWM
+    // 4. Route based on frequency
     if (freq < 31) {
-        // --- SOFTWARE PWM (10ms Ticks) ---
-        // 1 sec = 100 ticks. Calculate total period.
-        uint16_t total_ticks = 100 / freq; 
-        if (total_ticks == 0) total_ticks = 1;
-        
-        sw_pwm_high_ticks = (total_ticks * duty) / 100;
-        sw_pwm_low_ticks = total_ticks - sw_pwm_high_ticks;
-        
-        // Safety bounds
-        if (sw_pwm_high_ticks == 0) sw_pwm_high_ticks = 1;
-        if (sw_pwm_low_ticks == 0) sw_pwm_low_ticks = 1;
-        
-        sw_pwm_pin = pin_no;
-        
-        // Jumpstart the pulse loop
-        switch(pin_no) {
+        // --- 1 ms TIMER0 INTERRUPT PWM (1 Hz to 30 Hz) ---
+        uint16_t total_ms = 1000 / freq;
+        if (total_ms < 2) total_ms = 2;
+
+        sw_pwm_high_ms = (total_ms * duty + 50) / 100;
+        sw_pwm_low_ms  = total_ms - sw_pwm_high_ms;
+
+        // Safety bounds (1 ms minimum)
+        if (sw_pwm_high_ms == 0) sw_pwm_high_ms = 1;
+        if (sw_pwm_low_ms  == 0) sw_pwm_low_ms  = 1;
+
+        sw_pwm_pin      = pin_no;
+        sw_pwm_is_high  = true;
+        sw_pwm_tick_cnt = sw_pwm_high_ms;
+
+        // Start HIGH immediately
+        switch (pin_no) {
             case 0: GPIO_SetActive(PORT_A, PIN_A); break;
             case 1: GPIO_SetActive(PORT_B, PIN_B); break;
             case 2: GPIO_SetActive(PORT_C, PIN_C); break;
             case 3: GPIO_SetActive(PORT_D, PIN_D); break;
-            case 4: 
+            case 4:
                 GPIO_SetActive(PORT_C, PIN_C);
                 GPIO_SetActive(PORT_A, PIN_A);
                 break;
         }
-        sw_pwm_is_high = true;
-        sw_pwm_timer_id = app_easy_timer(sw_pwm_high_ticks, software_pwm_cb);
-        
+
+        // Configure Timer0 ON-counter for exact 1.0 ms interrupt (200 kHz / 200)
+        SetBits16(CLK_PER_REG, TMR_ENABLE, 1);
+        set_tmr_div(CLK_PER_REG_TMR_DIV_8);                           // 16 MHz / 8 = 2 MHz
+        timer0_init(TIM0_CLK_FAST, PWM_MODE_ONE, TIM0_CLK_DIV_BY_10); // 2 MHz / 10 = 200 kHz (5 us/tick)
+        timer0_set_pwm_high_counter(0);
+        timer0_set_pwm_low_counter(0);
+        timer0_set_pwm_on_counter(200);                               // 200 * 5 us = 1.0 ms
+        timer0_register_callback(software_pwm_cb);
+        timer0_enable_irq();
+        timer0_start();
+
     } else {
-        // --- HARDWARE PWM (2MHz Fast Clock) ---
-        // Switch the pins from GPIO control to internal hardware PWM control
-        switch(pin_no) {
+        // --- DIRECT HARDWARE PWM (2 MHz Fast Clock, >= 31 Hz) ---
+        switch (pin_no) {
             case 0: GPIO_ConfigurePin(PORT_A, PIN_A, OUTPUT, PID_PWM0, false); break;
             case 1: GPIO_ConfigurePin(PORT_B, PIN_B, OUTPUT, PID_PWM0, false); break;
             case 2: GPIO_ConfigurePin(PORT_C, PIN_C, OUTPUT, PID_PWM0, false); break;
             case 3: GPIO_ConfigurePin(PORT_D, PIN_D, OUTPUT, PID_PWM0, false); break;
-            case 4: 
+            case 4:
                 GPIO_ConfigurePin(PORT_C, PIN_C, OUTPUT, PID_PWM0, false);
                 GPIO_ConfigurePin(PORT_A, PIN_A, OUTPUT, PID_PWM0, false);
                 break;
         }
 
         uint32_t total_ticks = 2000000 / freq;
-        uint16_t high_ticks = (total_ticks * duty) / 100;
-        uint16_t low_ticks = total_ticks - high_ticks;
-        
-        // Safety bounds
-        if (high_ticks == 0) high_ticks = 1;
-        if (low_ticks == 0) low_ticks = 1;
+        uint16_t high_ticks  = (total_ticks * duty) / 100;
+        uint16_t low_ticks   = total_ticks - high_ticks;
 
-        timer0_set_pwm_high_counter(high_ticks);
-        timer0_set_pwm_low_counter(low_ticks);
-        
+        if (high_ticks == 0) high_ticks = 1;
+        if (low_ticks  == 0) low_ticks  = 1;
+
         SetBits16(CLK_PER_REG, TMR_ENABLE, 1);
         set_tmr_div(CLK_PER_REG_TMR_DIV_8);
         timer0_init(TIM0_CLK_FAST, PWM_MODE_ONE, TIM0_CLK_NO_DIV);
+        timer0_set_pwm_high_counter(high_ticks);
+        timer0_set_pwm_low_counter(low_ticks);
         timer0_start();
     }
 
-    // 4. Turn ON Status LED
+    // 5. Turn ON Status LED
     GPIO_SetActive(PORT_LED, PIN_LED);
 }
 
 // TURN OFF FUNCTION
 void pwm_output_OFF(void) {
-    // 1. Cancel Software PWM if it is running
-    if (sw_pwm_timer_id != EASY_TIMER_INVALID_TIMER) {
-        app_easy_timer_cancel(sw_pwm_timer_id);
-        sw_pwm_timer_id = EASY_TIMER_INVALID_TIMER;
-    }
-
-    // 2. Stop Hardware Timer if it is running
+    // 1. Disable ISR and stop Timer0
+    timer0_disable_irq();
     timer0_stop();
     SetBits16(CLK_PER_REG, TMR_ENABLE, 0);
 
-    // 3. Disconnect PWM and pull all stimulation pads strictly LOW
+    // 2. Disconnect PWM and pull all stimulation pads strictly LOW
     GPIO_ConfigurePin(PORT_A, PIN_A, OUTPUT, PID_GPIO, false);
     GPIO_ConfigurePin(PORT_B, PIN_B, OUTPUT, PID_GPIO, false);
     GPIO_ConfigurePin(PORT_C, PIN_C, OUTPUT, PID_GPIO, false);
     GPIO_ConfigurePin(PORT_D, PIN_D, OUTPUT, PID_GPIO, false);
 
-    // 4. Turn OFF Status LED
+    // 3. Turn OFF Status LED
     GPIO_SetInactive(PORT_LED, PIN_LED);
 }
